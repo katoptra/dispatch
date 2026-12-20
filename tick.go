@@ -29,8 +29,9 @@ const tickInterval = 5 * time.Minute
 // dispatchTime is the minimum time that a tick must have when it records its slots. The
 // token and the questions to GitHub use the same time as the dispatches. A dispatch that
 // has no time after the record of its slot loses that slot. Thus, a tick with less time
-// dispatches nothing, and the next tick dispatches those slots.
-const dispatchTime = time.Minute
+// dispatches nothing, and the next tick dispatches those slots. dispatchTime is the 30 s of
+// one request and a margin. With more, the last retry of the token request has no use.
+const dispatchTime = 35 * time.Second
 
 // State is a map from a job id to the last dispatched slot of that job, in UTC. The zero
 // time tells that GitHub has no run for the job. A job with no entry is unknown: the

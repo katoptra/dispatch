@@ -186,3 +186,57 @@ func TestTickWithLittleTimeRecordsNoSlot(t *testing.T) {
 		t.Errorf("workflow starts %v after %v; want %s at the start of the second tick\n%s", s.posts, s.after, ctan.ID(), out)
 	}
 }
+
+// slowToken is sim with a token that is not available at once: GitHub answers the first
+// fails requests for the installation with a 503.
+type slowToken struct {
+	s     *sim
+	fails int
+}
+
+func (f *slowToken) RoundTrip(r *http.Request) (*http.Response, error) {
+	if strings.HasSuffix(r.URL.Path, "/installation") && f.fails > 0 {
+		f.fails--
+		f.s.clock = f.s.clock.Add(300 * time.Millisecond)
+		return &http.Response{StatusCode: 503, Header: http.Header{}, Body: io.NopCloser(strings.NewReader("")), Request: r}, nil
+	}
+	return f.s.RoundTrip(r)
+}
+
+// The token request gets a 503 three times, and the retry after 40 s gets the token: 70 s of
+// the tick. 49 s are left, and one workflow start uses a maximum of 30 s. The tick must start
+// ctan. dispatchTime must not be more than that: the last retry of the token request has
+// no use if 70 s and dispatchTime are more than githubBudget.
+func TestTokenFromTheLastRetryStartsTheJob(t *testing.T) {
+	dir := t.TempDir()
+	must(t, SaveState(dir, State{ctan.ID(): utc("2026-09-21T10:42:00Z")}))
+	s := &sim{}
+	s.clock = utc("2026-09-21T11:42:03Z")
+	s.start, s.limit = s.clock, s.clock.Add(githubBudget)
+	g := &GitHub{
+		API: "https://api.github.com", AppID: "123", Org: "katoptra", Key: testKey, HTTP: &http.Client{Transport: &slowToken{s, 3}},
+		Sleep: func(d time.Duration) { s.clock = s.clock.Add(d) }, Now: time.Now,
+	}
+	var out bytes.Buffer
+	Tick(simCtx{context.Background(), s}, dir, []schedules.Job{ctan}, s.clock, g, false, &Log{Out: &out, Err: &out})
+	if strings.Join(s.posts, " ") != ctan.ID() {
+		t.Errorf("workflow starts %v, with %s of the tick left; want one for %s\n%s", s.posts, s.limit.Sub(s.clock), ctan.ID(), out.String())
+	}
+}
+
+// After a boot, GitHub answers for ctan at once, and it gives no answer for two other jobs.
+// The two requests use 60 s, and 59 s are left. The tick must start ctan: GitHub answered for
+// it in the first second.
+func TestTwoJobsWithNoAnswerDoNotMakeAnAnsweredJobLate(t *testing.T) {
+	dir := t.TempDir()
+	jobs := []schedules.Job{
+		ctan,
+		{Repo: "katoptra/a", File: "sync.yml", Slots: schedules.Hourly},
+		{Repo: "katoptra/b", File: "sync.yml", Slots: schedules.Hourly},
+	}
+	s := &sim{runs: map[string]string{ctan.ID(): lastRun("2026-09-21T10:42:05Z")}}
+	out := s.tick(dir, jobs, "2026-09-21T11:42:03Z")
+	if strings.Join(s.posts, " ") != ctan.ID() {
+		t.Errorf("workflow starts %v, with %s of the tick left; want one for %s at this tick\n%s", s.posts, s.limit.Sub(s.clock), ctan.ID(), out)
+	}
+}

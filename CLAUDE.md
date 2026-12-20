@@ -73,15 +73,17 @@ the design.
   asks again. The zero time in the state tells that GitHub has no run for the job, and that
   job starts at once. `TestJobWithNoAnswerFromGitHubStaysUnknown` makes sure that the
   scheduler does not read an error as a job with no run.
-- **A job with no answer does not make a different job late.** `Tick` dispatches the jobs
-  of the state before it asks about the unknown jobs. `LastRun` sends one request and does
+- **A job with no answer does not make a job of the state late.** `Tick` dispatches the
+  jobs of the state before it asks about the unknown jobs. An unknown job that GitHub
+  answers for can wait for the questions about the other unknown jobs, 30 seconds for each
+  question with no answer. `LastRun` sends one request and does
   not try again, and the first job is a different one at each tick. Thus, a request with no
   answer cannot use the time of each tick. `TestJobOfTheStateStartsBeforeTheQuestions`,
   `TestJobWithNoAnswerDoesNotStopADifferentJob` and
   `TestQuestionsStartAtADifferentJobAtEachTick` make sure of this.
 - **A tick with little time records no slot.** The token and the questions use the same two
   minutes as the workflow starts. A workflow start that has no time after the record of its
-  slot loses that slot. If less than one minute is left (`dispatchTime`), the tick dispatches
+  slot loses that slot. If less than 35 seconds are left (`dispatchTime`), the tick dispatches
   nothing, and the next tick dispatches those slots. `TestTickWithLittleTimeRecordsNoSlot`
   makes sure of this.
 - **`LastRun` accepts only a full answer.** A full answer has the count of the runs, the
@@ -98,9 +100,10 @@ the design.
   the two as `workflow_dispatch` runs. Thus, a manual run after the latest slot stops the
   run of the scheduler for that slot. A manual run on a branch other than `main` also
   counts.
-- **A slot can get two runs in one condition.** GitHub lists a new run some time after the
+- **A boot can give a slot a second run.** GitHub lists a new run some time after the
   dispatch. If the first tick after a boot comes before GitHub lists the run, that tick does
-  not find the run, and the job starts again for that slot.
+  not find the run, and the job starts again for that slot. The same occurs if a person
+  deletes the run on GitHub, or changes the slots of the job, before a boot.
 - **`TestRandomHistories` examines the rules of a dispatch in random histories.** Each
   history has boots, manual runs, faults of GitHub, a difference between the two clocks,
   and a time before GitHub lists a run. The model has its own slot arithmetic. The tests in

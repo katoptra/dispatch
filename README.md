@@ -25,8 +25,8 @@ this repository starts these workflows.
   to a healthcheck.
 - If the host stops, each job that had no run for its slots gets one run when the host
   starts again.
-- A job does not get two runs for the same slot. The one exception is a boot of the host
-  before GitHub lists a new run.
+- A job does not get two runs for the same slot, unless the host has a boot before GitHub
+  lists a new run.
 - The scheduler keeps its state in memory. It does not write to the disk. Thus, a slow disk
   does not make a run late.
 - After a boot, the scheduler asks GitHub for the last run of each job. Thus, a boot or a
@@ -73,7 +73,7 @@ slots of its job, in UTC. When you change the slots of a job, change that cron e
 right after the host gets the change.
 
 The host gets a change when the host's flake moves its lock to a new commit of this flake.
-A new job starts at the next tick.
+A new job starts at the next tick, unless GitHub has a run for its latest slot.
 
 ## How it works
 
@@ -166,8 +166,8 @@ Thus, it does not ask GitHub, and it shows a job that the state does not contain
   until you repair the file. Repair or delete the file manually. If you delete it, the next
   tick asks GitHub for the last run of each job.
 - **The `/fail` ping contains `last run of`.** GitHub gave no answer about the runs of that
-  job. That job does not start until GitHub answers. The other jobs are not late. If the
-  answer is a 403, the App does not have the permission to read the runs.
+  job. That job does not start until GitHub answers. The jobs of the state are not late. If
+  the answer is a 403, the App does not have the permission to read the runs.
 
 ## Want your own?
 
