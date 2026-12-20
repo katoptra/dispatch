@@ -34,8 +34,8 @@ in
       wantedBy = [ "timers.target" ];
       # :02, :07 .. :42 .. :57. Thus, the slot minute is always a tick. The calendar is in
       # UTC, and the time zone of the host has no effect. No Persistent=: each tick compares
-      # the slots with the state file. Thus, the next tick does the work of a tick that did
-      # not occur.
+      # the slots with the state. Thus, the next tick does the work of a tick that did not
+      # occur.
       timerConfig.OnCalendar = "*:02/5 UTC";
     };
 
@@ -48,7 +48,12 @@ in
         ExecStart = "${package}/bin/katoptra-dispatch";
         TimeoutStartSec = "4min";
         DynamicUser = true;
-        StateDirectory = "katoptra-dispatch";
+        # The state is in the runtime directory, which is in memory. Thus, a disk that does
+        # not complete a write cannot make a dispatch late. systemd keeps the directory
+        # between ticks. After a boot it is empty, and the tick asks GitHub for the last run
+        # of each job.
+        RuntimeDirectory = "katoptra-dispatch";
+        RuntimeDirectoryPreserve = true;
         LoadCredential = [
           "app-id:${cfg.appIdFile}"
           "private-key:${cfg.privateKeyFile}"
@@ -56,7 +61,9 @@ in
         ];
         ProtectSystem = "strict";
         ProtectHome = true;
-        PrivateTmp = true;
+        # "disconnected" gives the unit a /tmp in memory. With `true`, systemd makes two
+        # directories on the disk of the host at each tick.
+        PrivateTmp = "disconnected";
         PrivateDevices = true;
         NoNewPrivileges = true;
         CapabilityBoundingSet = "";

@@ -2,6 +2,8 @@
 // slot that the state does not contain. It records that slot first, and then it starts the
 // job. At the end, it sends a ping to the healthcheck of the scheduler. A systemd timer
 // starts it at intervals of five minutes (refer to module.nix).
+//
+// The state is in memory. After a boot, the tick asks GitHub for the last run of each job.
 package main
 
 import (
@@ -59,23 +61,35 @@ func printJobs(w io.Writer) {
 func run(dryRun bool, log *Log) int {
 	ctx, cancel := context.WithTimeout(context.Background(), githubBudget)
 	defer cancel()
-	dir := os.Getenv("STATE_DIRECTORY")
+	// systemd makes the directory in /run, which is in memory, and keeps it between ticks.
+	dir := os.Getenv("RUNTIME_DIRECTORY")
 	if dir == "" {
-		log.Error("STATE_DIRECTORY is not set: run under systemd, or set it to the state directory")
+		log.Error("RUNTIME_DIRECTORY is not set: run under systemd, or set it to the state directory")
 		return 1
 	}
+	creds := os.Getenv("CREDENTIALS_DIRECTORY")
+	client := &http.Client{Timeout: 30 * time.Second}
 	if dryRun {
-		Tick(ctx, dir, schedules.Jobs(), time.Now(), nil, true, log)
+		// With the credentials, a dry run also asks GitHub for the last run of each unknown
+		// job. Thus, it shows that the App can read the runs, and it starts no run.
+		var d Dispatcher
+		if creds != "" {
+			gh, err := newGitHub(creds, client)
+			if err != nil {
+				log.Error("%v", err)
+				return 1
+			}
+			d = gh
+		}
+		Tick(ctx, dir, schedules.Jobs(), time.Now(), d, true, log)
 		return exitCode(log)
 	}
 
-	creds := os.Getenv("CREDENTIALS_DIRECTORY")
 	url, err := credential(creds, "healthcheck-url")
 	if err != nil {
 		log.Error("%v; cannot ping, so this goes to the journal alone", err)
 		return 1
 	}
-	client := &http.Client{Timeout: 30 * time.Second}
 	if gh, err := newGitHub(creds, client); err != nil {
 		log.Error("%v", err)
 	} else {
