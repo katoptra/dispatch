@@ -25,7 +25,12 @@ this repository starts these workflows.
   to a healthcheck.
 - If the host stops, each job that had no run for its slots gets one run when the host
   starts again.
-- A job does not get two runs for the same slot.
+- A job does not get two runs for the same slot, unless the host has a boot before GitHub
+  lists a new run.
+- The scheduler keeps its state in memory. It does not write to the disk. Thus, a slow disk
+  does not make a run late.
+- After a boot, the scheduler asks GitHub for the last run of each job. Thus, a boot or a
+  new host does not start a job again.
 - The scheduler is one Go binary, and it uses only the Go standard library.
 
 ## Adding a job
@@ -68,7 +73,7 @@ slots of its job, in UTC. When you change the slots of a job, change that cron e
 right after the host gets the change.
 
 The host gets a change when the host's flake moves its lock to a new commit of this flake.
-A new job starts at the next tick.
+A new job starts at the next tick, unless GitHub has a run for its latest slot.
 
 ## How it works
 
@@ -78,24 +83,35 @@ flowchart LR
   plan --> token["get App token"] --> save["save state"] --> start["start workflows"] --> ping["ping healthcheck"]
   plan -. "nothing due" .-> ping
   token -. "GitHub down, nothing saved" .-> ping
+  start -. "a job that the state does not have" .-> ask["ask GitHub for its last run"]
 ```
 
 The timer starts a tick at :02, at :07, and at intervals of five minutes after that. Each
 tick does these steps:
 
-1. It loads `state.json`, which contains the last dispatched slot of each job.
+1. It loads `state.json`, which contains the last dispatched slot of each job. The file is
+   in memory, and a boot removes it.
 2. It finds the jobs to start. If a job had no run for some slots, it starts one time, for
    the latest slot.
 3. It gets a token for the GitHub App.
 4. It saves the new state.
 5. It starts the workflow of each of these jobs on `main`.
-6. It sends a ping to the healthcheck: to the URL if the tick has no errors, or to `/fail`
+6. For each job that the state does not contain, it asks GitHub for the last run and
+   records the slot of that run. If the latest slot of such a job has no run, the tick
+   starts the job with steps 2 to 5.
+7. It sends a ping to the healthcheck: to the URL if the tick has no errors, or to `/fail`
    with the errors.
 
 The tick saves the state before it starts a workflow. If a crash stops the tick after that
 step, the job gets no run for that slot. The job starts again at its next slot. Thus, a run
 does not start two times. If GitHub is not available when the tick sends the token request,
-the tick does not save the state. Then the next tick tries again.
+the tick records no slot. Then the next tick tries again.
+
+The state is in memory, and the scheduler does not write to the disk. A write to a disk can
+stop for minutes, and a tick that waits for the disk starts its workflows late. After a
+boot, the memory is empty. Then the tick asks GitHub which runs it has. If GitHub gives no
+answer for a job, that job does not start, and the next tick asks again. The tick starts
+the jobs of the state before it asks. Thus, a slow answer does not make those jobs late.
 
 Before each retry, the scheduler waits 10, 20, and then 40 seconds. The retry rules are:
 
@@ -125,12 +141,15 @@ commands on the host:
 systemctl list-timers katoptra-dispatch.timer
 journalctl -u katoptra-dispatch -n 50
 journalctl -u katoptra-dispatch -p err
-sudo cat /var/lib/private/katoptra-dispatch/state.json
-sudo STATE_DIRECTORY=/var/lib/private/katoptra-dispatch katoptra-dispatch --dry-run
+sudo cat /run/private/katoptra-dispatch/state.json
+bin=$(systemctl show katoptra-dispatch.service -p ExecStart --value | sed -n 's/.*path=\([^ ;]*\).*/\1/p')
+sudo RUNTIME_DIRECTORY=/run/private/katoptra-dispatch "$bin" --dry-run
 ```
 
 `--dry-run` shows the jobs to start, with the slot of each and its last dispatched slot. It
-does not save the state, start a workflow, or send a ping.
+does not save the state, start a workflow, or send a ping. This command has no credentials.
+Thus, it does not ask GitHub, and it shows a job that the state does not contain as
+`unknown`.
 
 ### When something goes wrong
 
@@ -144,8 +163,11 @@ does not save the state, start a workflow, or send a ping.
 - **A workflow start gets a 404.** The default branch of the repository is not `main`, or
   the repository does not have the workflow file.
 - **Each tick stops with an error about `state.json`.** The file is corrupted. No job starts
-  until you repair the file. Repair or delete the file manually. If you delete it, each job
-  starts one time.
+  until you repair the file. Repair or delete the file manually. If you delete it, the next
+  tick asks GitHub for the last run of each job.
+- **The `/fail` ping contains `last run of`.** GitHub gave no answer about the runs of that
+  job. That job does not start until GitHub answers. The jobs of the state are not late. If
+  the answer is a 403, the App does not have the permission to read the runs.
 
 ## Want your own?
 

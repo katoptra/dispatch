@@ -1,13 +1,14 @@
 package main
 
-// This file does four steps as the GitHub App:
+// This file does five steps as the GitHub App:
 //
 //  1. It signs a JWT.
 //  2. It finds the installation of the App on the organization.
 //  3. It gets an installation token.
-//  4. It dispatches a workflow.
+//  4. It reads the last run of a workflow.
+//  5. It dispatches a workflow.
 //
-// It uses no SDK, only three HTTP requests.
+// It uses no SDK, only four HTTP requests.
 
 import (
 	"bytes"
@@ -131,6 +132,53 @@ func (g *GitHub) Dispatch(ctx context.Context, repo, file string) error {
 	_, err := g.call(ctx, "POST", "/repos/"+repo+"/actions/workflows/"+file+"/dispatches", g.token,
 		[]byte(`{"ref":"main","inputs":{}}`), false)
 	return err
+}
+
+// lastRunPage is the number of runs in one answer to LastRun. The documentation of GitHub
+// does not give the sequence of the runs. GitHub sends the newest run first. LastRun takes
+// the newest run of the page. Thus, a different sequence in the page has no effect.
+const lastRunPage = 5
+
+// LastRun gives the time at which GitHub made the last run of the workflow that a
+// workflow_dispatch started. found is false if the workflow has no such run. A workflow
+// with no runs starts at once. Thus, LastRun gives an error for each answer that is not a
+// full list: no count, no list, a count that does not agree with the list, or a run with
+// no time.
+//
+// LastRun sends one request and does not try again. The next tick asks again, and a
+// request with no answer must not use the time of the tick.
+func (g *GitHub) LastRun(ctx context.Context, repo, file string) (time.Time, bool, error) {
+	if err := g.Prepare(ctx); err != nil {
+		return time.Time{}, false, err
+	}
+	path := fmt.Sprintf("/repos/%s/actions/workflows/%s/runs?event=workflow_dispatch&per_page=%d", repo, file, lastRunPage)
+	b, err := g.once(ctx, "GET", path, g.token, nil)
+	if err != nil {
+		return time.Time{}, false, err
+	}
+	var page struct {
+		Total *int `json:"total_count"`
+		Runs  *[]struct {
+			CreatedAt time.Time `json:"created_at"`
+		} `json:"workflow_runs"`
+	}
+	bad := fmt.Errorf("runs of %s/%s: no full list of runs in %.200s", repo, file, b)
+	if err := json.Unmarshal(b, &page); err != nil || page.Total == nil || page.Runs == nil {
+		return time.Time{}, false, bad
+	}
+	if (*page.Total > 0) != (len(*page.Runs) > 0) {
+		return time.Time{}, false, bad
+	}
+	var last time.Time
+	for _, r := range *page.Runs {
+		if r.CreatedAt.IsZero() {
+			return time.Time{}, false, bad
+		}
+		if r.CreatedAt.After(last) {
+			last = r.CreatedAt
+		}
+	}
+	return last, !last.IsZero(), nil
 }
 
 func (g *GitHub) mint(ctx context.Context) (string, error) {
